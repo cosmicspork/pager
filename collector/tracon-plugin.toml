@@ -1,0 +1,30 @@
+# The Tracon plugin manifest (contract 1). The node runs
+# `bin/pager-collector tracon --socket <path> --data <dir>`, which serves the
+# same read-only tools as `pager-collector mcp` against the archive in <dir>.
+# `pager-collector serve` writes that archive; the plugin only reads it.
+# release-please keeps `version` in step with the release tag.
+name = "pager"
+version = "0.7.0"
+contract = 1
+exec = ["bin/pager-collector", "tracon"]
+egress = []
+
+[[tool]]
+name = "search_messages"
+hint = "read"
+
+[[tool]]
+name = "get_thread"
+hint = "read"
+
+[[tool]]
+name = "get_message"
+hint = "read"
+
+[[tool]]
+name = "get_collection_status"
+hint = "read"
+
+[[tool]]
+name = "get_source_diagnostics"
+hint = "read"

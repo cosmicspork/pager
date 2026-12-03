@@ -43,6 +43,14 @@ enum Command {
     },
     Mcp,
     Prune,
+    /// Serve the read-only tools as a Tracon plugin; the node starts this.
+    Tracon {
+        #[arg(long)]
+        socket: PathBuf,
+        /// The plugin's data directory, which holds the archive `serve` writes.
+        #[arg(long)]
+        data: PathBuf,
+    },
 }
 
 struct App {
@@ -211,6 +219,11 @@ async fn main() -> Result<()> {
                 "ingestion token file: {}",
                 dir.join("ingest-token").display()
             );
+        }
+        Command::Tracon { socket, data } => {
+            let start = pager_collector::contract::Start::from_env(|k| std::env::var(k).ok())
+                .map_err(anyhow::Error::msg)?;
+            pager_collector::plugin::serve(&socket, &data, start).await?
         }
         Command::Mcp => {
             pager_collector::mcp::run_mcp(

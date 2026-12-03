@@ -1,21 +1,39 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{anyhow, Context, Result};
 use chrono::DateTime;
 use rmcp::{
-    handler::server::wrapper::Parameters,
-    model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig},
+    handler::server::{tool::ToolCallContext, wrapper::Parameters},
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
     schemars::{self, JsonSchema},
     service::ServiceExt,
+    service::{RequestContext, RoleServer},
     tool, tool_handler, tool_router,
     transport::stdio,
-    ServerHandler,
+    ErrorData, ServerHandler,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::diagnostics;
+use crate::{contract::Verifier, diagnostics};
+
+/// The tools every mode offers, as `tools/list` names them.
+pub fn tool_names() -> Vec<String> {
+    let mut names: Vec<String> = McpServer::tool_router()
+        .list_all()
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    names.sort_unstable();
+    names
+}
 
 const RESPONSE_LIMIT: usize = 255 * 1024;
 const RETENTION_MS: i64 = 365 * 24 * 60 * 60 * 1000;
@@ -25,9 +43,13 @@ const TEAMS_SCOPE: &str =
     "Available messages in the local Teams cache; this is not a complete Teams export.";
 const OUTLOOK_SCOPE: &str = "Retained personal Inbox, Sent Items and Archive, plus observed conversation threads; capture depends on an authenticated Outlook tab and excludes other folders/shared mailboxes.";
 
-struct McpServer {
+#[derive(Clone)]
+pub(crate) struct McpServer {
     db_path: PathBuf,
     diagnostics_path: PathBuf,
+    /// Set when serving the Tracon plugin contract: every call must carry a
+    /// caller context the node signed.
+    verifier: Option<Arc<Verifier>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -238,10 +260,15 @@ fn retention_cutoff() -> i64 {
 
 #[tool_router]
 impl McpServer {
-    fn new(db_path: PathBuf, diagnostics_path: PathBuf) -> Self {
+    pub(crate) fn new(
+        db_path: PathBuf,
+        diagnostics_path: PathBuf,
+        verifier: Option<Arc<Verifier>>,
+    ) -> Self {
         Self {
             db_path,
             diagnostics_path,
+            verifier,
         }
     }
 
@@ -565,6 +592,33 @@ struct EmptyArgs {}
 
 #[tool_handler]
 impl ServerHandler for McpServer {
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(verifier) = &self.verifier {
+            // A refusal is a protocol error, decided before any tool code runs.
+            let meta = context
+                .meta
+                .0
+                 .0
+                .get("tracon")
+                .or_else(|| request.meta.as_ref().and_then(|m| m.0 .0.get("tracon")))
+                .ok_or_else(|| {
+                    ErrorData::invalid_request("this call carries no Tracon caller context", None)
+                })?;
+            verifier
+                .verify(meta, &request.name, request.arguments.as_ref(), now_ms())
+                .map_err(|e| {
+                    tracing::warn!(tool = %request.name, "refused a call: {e}");
+                    ErrorData::invalid_request(e, None)
+                })?;
+        }
+        let tcc = ToolCallContext::new(self, request, context);
+        Self::tool_router().call(tcc).await
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
             Implementation::new("pager-communications", env!("CARGO_PKG_VERSION")),
@@ -644,7 +698,7 @@ pub async fn run_mcp(db_path: PathBuf, diagnostics_path: PathBuf) -> Result<()> 
     // Validate before starting the protocol loop; unlike the writer this path never creates,
     // migrates, prunes, or checkpoints the database.
     open_reader(&db_path)?;
-    let service = McpServer::new(db_path, diagnostics_path)
+    let service = McpServer::new(db_path, diagnostics_path, None)
         .serve(stdio())
         .await
         .context("failed to start MCP stdio server")?;
