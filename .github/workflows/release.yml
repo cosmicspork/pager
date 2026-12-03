@@ -3,9 +3,19 @@ name: release
 # release-please maintains a release PR from the conventional-commit history;
 # merging it tags the release and triggers the image build below. Renovate in
 # the homelab repo then sees the new GHCR tag and opens the deploy bump.
+# The same release carries the collector as a Tracon plugin: one
+# pager-<version>-<target>.tar.gz per target, holding tracon-plugin.toml and
+# bin/pager-collector, plus checksums.txt.
 on:
   push:
     branches: [main]
+  # Re-run the plugin archive jobs for an existing release whose build or
+  # upload failed part way. Nothing here re-tags or rebuilds images.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing release tag, e.g. v0.8.0"
+        required: true
 
 permissions:
   contents: write
@@ -18,8 +28,11 @@ jobs:
     outputs:
       release_created: ${{ steps.rp.outputs.release_created }}
       version: ${{ steps.rp.outputs.version }}
+      plugin_release: ${{ steps.out.outputs.plugin_release }}
+      tag: ${{ steps.out.outputs.tag }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        if: github.event_name == 'push'
         id: rp
         with:
           # A PR opened with GITHUB_TOKEN gets no CI run until someone approves
@@ -29,6 +42,20 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - id: out
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_CREATED: ${{ steps.rp.outputs.release_created }}
+          TAG_NAME: ${{ steps.rp.outputs.tag_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "plugin_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "plugin_release=$RELEASE_CREATED" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          fi
 
   image:
     needs: release-please
@@ -83,3 +110,105 @@ jobs:
             'test -x /usr/local/bin/pager-relay && ! test -e /usr/local/bin/pager-bridge'
           docker run --rm --entrypoint /bin/sh ghcr.io/cosmicspork/pager-bridge:$v -c \
             'test -x /usr/local/bin/pager-bridge && ! test -e /usr/local/bin/pager-relay'
+
+  plugin-build:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.plugin_release == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Static musl binaries, named for the contract's -unknown-linux-gnu
+          # targets: a static binary runs on any Linux of that architecture.
+          - runner: ubuntu-24.04
+            build: x86_64-unknown-linux-musl
+            target: x86_64-unknown-linux-gnu
+            zig: true
+          - runner: ubuntu-24.04
+            build: aarch64-unknown-linux-musl
+            target: aarch64-unknown-linux-gnu
+            zig: true
+          - runner: macos-15
+            build: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            zig: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      BUILD: ${{ matrix.build }}
+      TARGET: ${{ matrix.target }}
+      ZIG: ${{ matrix.zig }}
+      TAG: ${{ needs.release-please.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag }}
+      - name: Check the tag, version.txt and tracon-plugin.toml agree
+        run: |
+          version="${TAG#v}"
+          manifest=$(sed -n 's/^version = "\(.*\)"$/\1/p' collector/tracon-plugin.toml)
+          if [ "$manifest" != "$version" ] || [ "$(cat version.txt)" != "$version" ]; then
+            echo "::error::tag $TAG, tracon-plugin.toml $manifest, version.txt $(cat version.txt)"
+            exit 1
+          fi
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target "$BUILD"
+      - if: matrix.zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.15.2
+      - if: matrix.zig
+        run: cargo install cargo-zigbuild --locked --version 0.24.1
+      - name: Build
+        run: |
+          if [ "$ZIG" = "true" ]; then
+            cargo zigbuild --locked --release -p pager-collector --target "$BUILD"
+          else
+            cargo build --locked --release -p pager-collector --target "$BUILD"
+          fi
+      - if: matrix.zig
+        name: Check the binary is static
+        run: file "target/$BUILD/release/pager-collector" | tee /dev/stderr | grep -q 'statically linked'
+      - name: Package
+        run: |
+          version="${TAG#v}"
+          mkdir -p pkg/bin dist
+          cp "target/$BUILD/release/pager-collector" pkg/bin/
+          cp collector/tracon-plugin.toml pkg/
+          tar -C pkg -czf "dist/pager-$version-$TARGET.tar.gz" tracon-plugin.toml bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pager-plugin-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  plugin-publish:
+    needs: [release-please, plugin-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pager-plugin-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- *.tar.gz > checksums.txt && cat checksums.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      # release-please created the release when its PR merged; attach the
+      # archives to it. --clobber lets a manual re-run replace a partial upload.
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber

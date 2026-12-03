@@ -150,7 +150,10 @@
     const deleted = deletion?.showMessageAsDeleted === true && deletion?.deleteFailed !== true;
     const format = String(message.contentType || message.messageType || '');
     const supported = /^(text|richtext\/html)$/i.test(format);
-    const body = deleted || !supported ? null : format.toLowerCase() === 'text' ? String(message.content ?? '') : plain(message.content);
+    // Teams often stores rich messages as contentType "Text" with messageType
+    // "RichText/Html" and <p>-wrapped content, so never trust the label: plain()
+    // leaves text without markup as it is.
+    const body = deleted || !supported ? null : plain(message.content);
     return {
       messageId: String(message.id), conversationId: String(message.conversationId || chain.conversationId),
       title: titleOf(conv), category: categoryOf(conv), bodyStatus: deleted ? 'deleted' : supported ? 'full' : 'unsupported', body,

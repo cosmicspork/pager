@@ -105,3 +105,12 @@ test('explicit deletion clears content; unsupported system content is never arch
   assert.equal(messages.find((event) => event.message.messageId === 'system')?.message.bodyStatus, 'unsupported');
   assert.equal(messages.find((event) => event.message.messageId === 'system')?.message.body, null);
 });
+
+test('rich text labelled contentType Text is archived and paged without its markup', async () => {
+  const cap = await fixture([cached('old', 'initial text')]);
+  cap.chains[0].messageMap.rich = cached('rich', '<p>Hello <b>there</b></p>', { messageType: 'RichText/Html' });
+  await cap.poll();
+  const rich = cap.messages.find((event) => event.kind === 'message' && event.message.messageId === 'rich');
+  assert.equal(rich.message.body, 'Hello there');
+  assert.equal(rich.notification.body, 'Hello there');
+});

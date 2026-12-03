@@ -99,7 +99,8 @@ one it registered at enrollment.
 
 CI (`.github/workflows/ci.yml`) runs clippy + tests on every PR. Releases are
 cut by release-please (`release.yml`): merging the release PR tags the version,
-then builds and pushes `ghcr.io/cosmicspork/pager:<version>` (and `:latest`).
+then builds and pushes `ghcr.io/cosmicspork/pager:<version>` (and `:latest`)
+and attaches the collector's Tracon plugin archives to the release.
 The homelab repo's Renovate watches that GHCR tag and opens the deploy bump;
 merging it lets Flux roll out. So the path is: merge to `main` → merge the
 release PR → merge the Renovate bump in `homelab`.
@@ -215,6 +216,48 @@ attempt remains a local failure; it is not replayed, so the notification side
 is at-most-once while the archived message remains searchable. The existing
 bridge `PAGER_QUIET` setting still applies to all senders, including collector
 pages; extension overrides do not bypass that bridge-wide veto.
+
+### As a Tracon plugin
+
+The same five tools are available as the Tracon plugin `pager`, so a node
+brokers each call, decides it under policy and logs it on the channel. Each
+release attaches `pager-<version>-<target>.tar.gz` (macOS arm64, Linux x86_64
+and arm64) and `checksums.txt`. The node runs
+`bin/pager-collector tracon --socket <path> --data <dir>`. That serves MCP over
+streamable HTTP on the socket, refuses any call whose signed Tracon caller
+context does not verify, and reads the archive in `<dir>` read-only. The plugin
+declares no credentials and no egress. It cannot capture: the extension still
+posts to `pager-collector serve`, which must keep running on the host, because
+a plugin process is started on demand, stopped when idle and reachable only on
+the node's socket.
+
+So the archive moves into the plugin's data directory, and `serve` writes it
+there:
+
+```bash
+tracon plugin add cosmicspork/pager --channel <channel>   # allow the install card
+tracon plugin restart pager --channel <channel>          # creates its data directory
+dest="$HOME/Library/Application Support/tracon/plugins/data/pager/<channel>"  # <state dir>/plugins/data/pager/<channel> elsewhere
+# stop `pager-collector serve` first, so the WAL is checkpointed and closed
+src=~/.local/share/pager/communications
+mv "$src"/archive.sqlite3* "$src"/diagnostics.sqlite3* "$src"/ingest-token "$dest"/
+pager-collector --data-dir "$dest" serve   # or set PAGER_COLLECTOR_DIR in the service
+```
+
+The archive ID lives in the database and the ingestion token moves with it, so
+the extension does not need setting up again. Keep the plugin to the channels
+that may read your mail, and let its reads run unattended there, in `node.toml`:
+
+```toml
+[[plugin]]
+name = "pager"
+channels = ["<channel>"]
+allow = ["*"]   # every tool is a read
+```
+
+`tracon plugin rm pager --purge` deletes that data directory, which is now the
+live archive: move the archive out before you purge. The plugin never creates,
+migrates or prunes the database; `serve` alone does.
 
 ## Delivery health
 
