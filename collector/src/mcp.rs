@@ -35,6 +35,16 @@ pub fn tool_names() -> Vec<String> {
     names
 }
 
+/// Every tool as `tools/list` gives it, as `tracon-plugin.toml` declares
+/// them: the node offers them from the manifest without starting the plugin.
+pub fn tools() -> Vec<serde_json::Value> {
+    McpServer::tool_router()
+        .list_all()
+        .into_iter()
+        .map(|t| serde_json::to_value(t).expect("a tool serializes"))
+        .collect()
+}
+
 const RESPONSE_LIMIT: usize = 255 * 1024;
 const RETENTION_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 const NOTICE: &str =
