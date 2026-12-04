@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/cosmicspork/pager/compare/v0.8.0...v0.9.0) (2026-12-04)
+
+
+### Features
+
+* declare each tool's description and input schema in the manifest ([#42](https://github.com/cosmicspork/pager/issues/42)) ([589cf7e](https://github.com/cosmicspork/pager/commit/589cf7ec8967072a82874db692ecc42e4c8075ab))
+
 ## [0.8.0](https://github.com/cosmicspork/pager/compare/v0.7.0...v0.8.0) (2026-12-03)
 
 
