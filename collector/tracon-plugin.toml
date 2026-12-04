@@ -9,22 +9,90 @@ contract = 1
 exec = ["bin/pager-collector", "tracon"]
 egress = []
 
+# Each [[tool]] declares the description and input_schema `serve` lists
+# (tests/declared_tools.rs holds them to it), so the node offers the tools
+# without starting the plugin and starts it on the first call. Nodes before
+# Tracon 0.69 refuse both keys.
 [[tool]]
 name = "search_messages"
 hint = "read"
+description = "Search retained archived messages with bounded FTS5 results, filters, and collection coverage."
+
+[tool.input_schema]
+type = "object"
+required = ["query"]
+"$schema" = "https://json-schema.org/draft/2020-12/schema"
+additionalProperties = false
+
+[tool.input_schema.properties]
+account_id = { type = ["string", "null"] }
+limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+offset = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+person = { type = ["string", "null"] }
+query = { type = "string" }
+recipient_limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+recipient_offset = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+since = { type = ["string", "null"] }
+source = { type = ["string", "null"] }
+until = { type = ["string", "null"] }
 
 [[tool]]
 name = "get_thread"
 hint = "read"
+description = "Retrieve retained messages in chronological order using stable keyset continuation."
+
+[tool.input_schema]
+type = "object"
+required = ["thread_id"]
+"$schema" = "https://json-schema.org/draft/2020-12/schema"
+additionalProperties = false
+
+[tool.input_schema.properties]
+after_id = { format = "int64", type = ["integer", "null"] }
+limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+thread_id = { format = "int64", type = "integer" }
 
 [[tool]]
 name = "get_message"
 hint = "read"
+description = "Retrieve normalized message metadata and a Unicode-scalar body slice."
+
+[tool.input_schema]
+type = "object"
+required = ["message_id"]
+"$schema" = "https://json-schema.org/draft/2020-12/schema"
+additionalProperties = false
+
+[tool.input_schema.properties]
+body_limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+body_offset = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+message_id = { format = "int64", type = "integer" }
+recipient_limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+recipient_offset = { format = "uint32", minimum = 0, type = ["integer", "null"] }
 
 [[tool]]
 name = "get_collection_status"
 hint = "read"
+description = "Report archive identity, collector heartbeats, synchronization coverage, pending work, retention, and failed paging attempts."
+
+[tool.input_schema]
+type = "object"
+"$schema" = "https://json-schema.org/draft/2020-12/schema"
+additionalProperties = false
 
 [[tool]]
 name = "get_source_diagnostics"
 hint = "read"
+description = "List recent redacted capture diagnostics (source requests, response codes, counts, timings, scan errors) reported by the browser extension, newest first. Kept for 7 days."
+
+[tool.input_schema]
+type = "object"
+"$schema" = "https://json-schema.org/draft/2020-12/schema"
+additionalProperties = false
+
+[tool.input_schema.properties]
+limit = { format = "uint32", minimum = 0, type = ["integer", "null"] }
+op = { description = "Operation name, for example FindItem, GetItem, sweep or scan", type = ["string", "null"] }
+outcome = { description = "ok, error or info", type = ["string", "null"] }
+since = { description = "RFC3339 lower bound on when the operation happened", type = ["string", "null"] }
+source = { description = "teams or outlook", type = ["string", "null"] }
